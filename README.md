@@ -4,6 +4,8 @@
 [![Spec: CC BY 4.0](https://img.shields.io/badge/spec-CC%20BY%204.0-lightgrey.svg)](LICENSE-SPEC.md)
 [![Protocol: v4](https://img.shields.io/badge/protocol-v4-2dd4bf.svg)](SPEC.md)
 
+The protocol behind the **UltraEdge** app for EdgeTX radios: https://ultraedge.app
+
 UltraEdge is building toward a **modular radio control system**: one where the controls you know — the
 feel of your gimbals, your switch layout, your case — can stay in your hands while the interface,
 computing and RF evolve. The Android companion is the first practical step, and **UE Protocol is the
