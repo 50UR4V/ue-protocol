@@ -78,6 +78,7 @@ Direction R→P = radio to phone, P→R = phone to radio. Ids are stable; the he
 | 0x10 | CHANNELS | R→P | count(1), int16×count | live channel outputs |
 | 0x11 | TELEMETRY | R→P | count(1), [id(2), value(4)]×count | live sensor values |
 | 0x12 | LUA_DATA | R→P | (impl-defined superset) | for on-phone Lua |
+| 0x15 | SOURCES | R→P | count(1), [mixsrc(2), value(i16)]×count | live sticks, pots and switches; stream `STREAM_SOURCES` (6) |
 | 0x20 | KEY | P→R | keycode(1), event(1) | **gated on ATTACHED** |
 | 0x21 | TOUCH | P→R | touch state | **gated on ATTACHED** |
 | 0x30 | CONFIG_READ | P→R | field_id(2) | request one config item |
@@ -95,8 +96,17 @@ Direction R→P = radio to phone, P→R = phone to radio. Ids are stable; the he
 | 0x4F | TRIM_OP | P→R | op(1), arg(1) | trim command, `ACK`/`NACK` — **gated on ATTACHED**; only with `CAP_TRIMS` (§6.3) |
 | 0x50 | SUB_SET | P→R | stream_id(1), rate_hz(1) | subscribe a stream (QoS) |
 | 0x51 | SUB_CLEAR | P→R | stream_id(1) | unsubscribe |
+| 0x5B | GET_HW | P→R | (empty) | ask for the radio's switches and analog inputs; only with `CAP_HW_NAMES` (bit 16) |
+| 0x5C | HW | R→P | req_seq(1), first_multipos_swsrc(2), n_sw(1), [idx(1), type(1), nl(1), name]×n_sw, n_an(1), [kind(1), idx(1), type(1), nl(1), label]×n_an | kind 0 = stick (type 0xFF), 1 = pot/slider; names as the radio's menus show them |
 | 0x70 | ACK | both | ref_seq(1) | |
-| 0x71 | NACK | both | ref_seq(1), reason(1) | |
+| 0x71 | NACK | both | ref_seq(1), reason(1) | reasons below |
+
+**NACK reasons** (header `NackReason`): 1 `NACK_UNKNOWN_FIELD`, 2 `NACK_BAD_TYPE`, 3 `NACK_BAD_LENGTH`, 4 `NACK_OUT_OF_RANGE`,
+5 `NACK_NOT_ATTACHED`, 6 `NACK_PUSH_STATE`, 10 `NACK_UNSAFE` (refused while the model may be live: a receiver linked, a bind
+or range check running, or the throttle not idle), 13 `NACK_UNSUPPORTED` (this radio or module type can't do that),
+16 `NACK_AUX_IN_USE`, 17 `NACK_STALE` (the request names something the radio no longer shows), 18 `NACK_CONFIRM` (the
+request needs its confirmed form). 7–9, 11, 12, 14 and 15 belong to product-extension messages; a peer that doesn't know
+a reason shows it as a refusal.
 
 *Higher id ranges (bulk file transfer, extended config, etc.) are product extensions layered on this
 core; a conformant core implementation ignores message types it doesn't know.*
@@ -111,6 +121,12 @@ For `T_REF`, the **app owns naming**: the radio sends only value-space anchors v
 name-less firmware needs no string tables. Field-id ranges (`CFG_*_BASE`) and the describe row byte-layout
 are enumerated in the header.
 
+### 6.0 The radio clock (`CFG_GEN_RTC_NOW`)
+The config field `CFG_GEN_RTC_NOW` (73, `T_STR`) is the radio's date and time as 19 characters, `YYYY-MM-DD HH:MM:SS`,
+in the radio's local time (the timezone setting only converts GPS time). A read gives the clock now; a write sets it.
+The radio refuses a malformed or impossible date (`NACK_BAD_LENGTH`, `NACK_OUT_OF_RANGE`; years 2000–2099). A radio
+without a real-time clock doesn't describe the field and answers `NACK_UNKNOWN_FIELD`.
+
 ### 6.1 Optional: the radio's AUX serial port (`CAP_AUX_MODE`)
 A radio that advertises `CAP_AUX_MODE` (bit 19) has an AUX1 serial port that can carry this protocol to a wireless
 bridge. Its mode is the config field `CFG_GEN_AUX1_MODE` (71, `T_ENUM`):
@@ -119,8 +135,8 @@ bridge. Its mode is the config field `CFG_GEN_AUX1_MODE` (71, `T_ENUM`):
 - **Write:** only 0 or 1. The radio validates the write, applies it after its `ACK` and saves the setting itself.
 - **Refused with `NACK`:**
   - `NACK_AUX_IN_USE` (16): the port holds another mode, which a peer must never overwrite;
-  - reason 6: a model transfer is open;
-  - reason 13: the radio has no such port.
+  - `NACK_PUSH_STATE` (6): a model transfer is open;
+  - `NACK_UNSUPPORTED` (13): the radio has no such port.
 
 A peer that doesn't know the bit, the field or the reason ignores them (§3). Nothing else in the protocol changes.
 
@@ -157,6 +173,30 @@ A radio that advertises `CAP_TRIMS` (bit 21) does three things:
   fetches it again before its next save.
 
 `encodeTrimOp` / `parseTrimOp` in the reference codec build and check the message.
+
+### 6.4 Reserved numbers (settings a later firmware describes)
+These numbers are held for settings that a later radio firmware describes; they are never used for anything else. A
+radio that doesn't describe one answers `NACK_UNKNOWN_FIELD`, and a peer shows only what the radio describes, so a peer
+needs no version check.
+
+| Number | Name | What |
+|---|---|---|
+| 74–76 | `CFG_CHECKLIST_SHOW`, `_INTERACTIVE`, `_FILE` | the model checklist (the file name is read-only) |
+| 77 | `CFG_FS_SET_ALL` | write-trigger, `T_U8` module: that module's channels take their current outputs as the custom failsafe (hold and no-pulses values are kept, channels outside the module become 0) |
+| 78–82 | `CFG_GEN_BATT_CAL`, `_BATT_NOW`, `_TTS_LANG`, `_TEMPLATE`, `_LIGHT_OFF` | battery calibration and reading (writing the reading, 0.01 V, sets the calibration so the radio reads that voltage), voice language (EdgeTX's two-letter code), channel order (EdgeTX's index), backlight off (seconds, steps of 5) |
+| 83–86 | `CFG_GEN_INT_MODULE`, `_INT_BAUD`, `_BT_NAME`, `_ANTENNA` | internal module type (T_ENUM, EdgeTX's module type index; a new type starts the current model's internal module afresh, as on the radio), its baud rate (T_ENUM, only while the internal module is CRSF), Bluetooth name (T_STR, up to 10 characters), antenna (T_ENUM 0–3: internal, ask, per model, external; only on radios with an external antenna connector). All on `PAGE_RADIO_PORTS` |
+| 87–95 | — | reserved |
+| `0xB000` + module<<4 + 4..15 | module sub-fields | protocol, sub-type, receiver number, power, options, PPM timing |
+| `0xB100` + channel | `CFG_FS_BASE` | custom failsafe value per channel, `T_I16`: -1024..1024 (1536 with extended limits), 2000 = hold, 2001 = no pulses |
+| `0xB1F0` + module | `CFG_FS_LINK_BASE` | the RF page's link row to `PAGE_FAILSAFE` while that module's failsafe is Custom (no value) |
+| `0xB300` + port<<4 + sub | `CFG_SER_BASE` | serial port (0 AUX1, 1 AUX2, 2 USB-VCP) mode (0, T_ENUM, EdgeTX's serial mode index) and power (1, T_BOOL, only on a port with a power switch). A port's mode can't be changed while a peer talks over that port (the reply is `NACK_UNSAFE`): USB-VCP while the radio's USB serial carries a peer, the port in the wireless-link mode while a peer talks through it |
+| enum options on `PAGE_RADIO_PORTS` | — | the whole list, an empty string for a value this radio or port doesn't offer, so a value is always the same index; a write of an empty option is refused (`NACK_OUT_OF_RANGE`) |
+| `0xB400` + input<<4 + sub | `CFG_FLEX_BASE` | a pot, slider or multi-position input: type (0, T_ENUM, EdgeTX's input type index; the options are the types this radio offers that input), invert (1, T_BOOL; none on a multi-position input), name (2, T_STR, up to 3 characters, empty = the default) |
+| `0xB800` + stick, `0xB900` + switch | `CFG_STICKNAME_BASE`, `CFG_SWTYPE_BASE` | stick names (T_STR, up to 3 characters, empty = the default); switch types (T_ENUM: none, toggle, 2-position, 3-position, up to what that switch can be). A change of a name or type changes the radio's `MSG_HW` answer: ask for it again |
+| sensor sub-fields 3–15 | `TE_TYPE`, `_ID`, `_INSTANCE`, `_FORMULA`, `_PARAM1`–`_PARAM4`, `_AUTOOFFSET`, `_ONLYPOS`, `_FILTER`, `_PERSISTENT`, `_LOGS` | telemetry sensor details, described per sensor as the radio's own sensor editor shows them. The four parameters take the sensor's shape: ratio (0.1) and offset (in the sensor's precision), or blades and multiplier for rpm, for a custom sensor; for a calculated one sources 1–4 (`T_I16`: 0 none, ±(sensor+1), ±(sensor slots+1+GVar)), or the cells / GPS / current / altitude sensor and the cell index. 16–20 reserved |
+| pages `0x0014`, `0x0015`, `0x0F03` | `PAGE_RADIO_PORTS`, `PAGE_RADIO_ANALOGS`, `PAGE_FAILSAFE` | their pages |
+| caps bit 24 | `CAP_SENSOR_OPS` | the sensor list (`CFG_TELEM_BASE`) takes list operations: append (arg 0 custom, 1 calculated), delete, copy (4) and delete-all (5); `index` is the sensor slot, and slots never move (append and copy fill the first free one; a full list answers out of range). A peer that sets the bit in its own HELLO gets only the used slots on the sensor list page |
+| caps bit 25 | `CAP_RADIO_PAGES` | the radio describes `PAGE_RADIO_ANALOGS` (its sticks, analog inputs and switches: the `0xB400`/`0xB800`/`0xB900` fields, in that order) and `PAGE_RADIO_PORTS`; a peer asks for them only then. A page the radio has no rows for yet ends with no fields |
 
 ## 7. Traffic classes / QoS
 Streams (channels, telemetry, …) are subscribed via `SUB_SET {stream_id, rate_hz}` and stopped with

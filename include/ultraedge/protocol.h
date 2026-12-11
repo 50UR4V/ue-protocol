@@ -60,6 +60,7 @@ enum MsgType : uint8_t {
   MSG_CHANNELS    = 0x10, // radio->phone: {count(1), int16 value * count}
   MSG_TELEMETRY   = 0x11, // radio->phone: {count(1), [id(2), value(4)] * count}
   MSG_LUA_DATA    = 0x12, // radio->phone: LUA-required superset (Phase 2+: fields TBD)
+  MSG_SOURCES     = 0x15, // radio->phone: {u8 count, [u16 mixsrc, i16 value] * count} live sticks/pots/switches (STREAM_SOURCES)
 
   MSG_KEY         = 0x20, // phone->radio: {keycode(1), event(1)}  -- GATED on ATTACHED
   MSG_TOUCH       = 0x21, // phone->radio: TouchState mirror       -- GATED on ATTACHED
@@ -84,6 +85,10 @@ enum MsgType : uint8_t {
   MSG_AUDIO_EVENT = 0x40, // radio->phone: {event_id(2), param(2)} -- phone owns sound files
 
   MSG_TRIM_OP     = 0x4F, // phone->radio: {u8 op (TrimOp), u8 arg} -> ACK / NACK -- GATED on ATTACHED (CAP_TRIMS, §6.3)
+
+  MSG_GET_HW      = 0x5B, // phone->radio: {} request the radio's switch and analog list (CAP_HW_NAMES)
+  MSG_HW          = 0x5C, // radio->phone: {u8 req_seq, u16 first_multipos_swsrc, u8 n_sw, [u8 idx, u8 type, u8 nl, name] * n_sw,
+                          //   u8 n_an, [u8 kind (0 stick, 1 flex), u8 idx, u8 type (0xFF for sticks), u8 nl, label] * n_an}
 
   MSG_ACK         = 0x70, // {ref_seq(1)}
   MSG_NACK        = 0x71, // {ref_seq(1), reason(1)}
@@ -111,6 +116,7 @@ enum StreamId : uint8_t {
   STREAM_CHANNELS  = 1, // live channel outputs
   STREAM_TELEMETRY = 2, // (later) telemetry sensors
   STREAM_LUA       = 3, // (later) LUA script data
+  STREAM_SOURCES   = 6, // live input sources (MSG_SOURCES): sticks, pots, switches
 };
 
 // ---- Config field registry (typed-field access) -----
@@ -127,6 +133,7 @@ enum ConfigField : uint16_t {
   CFG_EXTENDED_TRIMS= 6,  // T_BOOL  g_model.extendedTrims
   CFG_GEN_AUX1_MODE = 71, // T_ENUM  radio AUX1 serial port: 0 Off, 1 UltraEdge companion link, 2 another mode (read-only); CAP_AUX_MODE
   // 72: RETIRED, never reuse (a 2026-11-14 draft's wireless arm switch, never shipped; SPEC §3)
+  CFG_GEN_RTC_NOW   = 73, // T_STR   the radio clock, local time "YYYY-MM-DD HH:MM:SS"; a write sets it (SPEC §6.0)
   CFG_DISPLAY_TRIMS = 7,  // T_ENUM  g_model.displayTrims (No/Change/Yes)
   CFG_TIMER1_MODE   = 8,  // T_ENUM  timers[0].mode (OFF/ON/Strt/THs/TH%/THt)
   CFG_TIMER1_PERSIST= 9,  // T_ENUM  timers[0].persistent (OFF/Flight/Manual)
@@ -164,6 +171,31 @@ enum ConfigField : uint16_t {
   CFG_GVAR_BASE     = 0x6800,   // Global variables (MAX_GVARS)
   CFG_FM_BASE       = 0x7000,   // Flight modes (MAX_FLIGHT_MODES)
   CFG_TELEM_BASE    = 0x8000,   // Telemetry sensors (MAX_TELEMETRY_SENSORS; wider span)
+
+  // ---- Reserved (SPEC §6.4): numbers held for settings a later firmware describes. A radio that doesn't describe
+  // one answers NACK_UNKNOWN_FIELD; a peer shows only what the radio describes. Never reuse them for anything else.
+  CFG_CHECKLIST_SHOW        = 74,   // T_BOOL  model checklist shown when the model loads
+  CFG_CHECKLIST_INTERACTIVE = 75,   // T_BOOL  checklist ticked through
+  CFG_CHECKLIST_FILE        = 76,   // T_STR   read-only: the checklist file the radio opens
+  CFG_FS_SET_ALL            = 77,   // write-trigger, T_U8 module: that module's channels take their current outputs as failsafe
+  CFG_GEN_BATT_CAL          = 78,   // T_I16   battery voltage calibration
+  CFG_GEN_BATT_NOW          = 79,   // T_U16   battery voltage now, 0.01 V; a write is a voltmeter reading (calibrates)
+  CFG_GEN_TTS_LANG          = 80,   // T_STR   voice language (2 letters)
+  CFG_GEN_TEMPLATE          = 81,   // T_ENUM  default channel order
+  CFG_GEN_LIGHT_OFF         = 82,   // T_U16   backlight auto-off, s
+  CFG_GEN_INT_MODULE        = 83,   // T_ENUM  internal RF module type
+  CFG_GEN_INT_BAUD          = 84,   // T_ENUM  internal RF module baud rate
+  CFG_GEN_BT_NAME           = 85,   // T_STR   Bluetooth name (10)
+  CFG_GEN_ANTENNA           = 86,   // T_ENUM  external antenna (radios that have one)
+  // 87-95: reserved
+  CFG_MOD_BASE      = 0xB000,   // per-module RF field: base | module<<4 | sub (subs 0-3 in use, 4-15 reserved)
+  CFG_FS_BASE       = 0xB100,   // reserved: + channel, T_I16 custom failsafe value (-1024..1024, 1536 with extended
+                                //   limits; 2000 = hold, 2001 = no pulses)
+  CFG_FS_LINK_BASE  = 0xB1F0,   // reserved: + module, the RF page's link row to PAGE_FAILSAFE (no value)
+  CFG_SER_BASE      = 0xB300,   // reserved: + port<<4 | sub (0 mode, 1 power), serial ports
+  CFG_FLEX_BASE     = 0xB400,   // + input<<4 | sub (0 type T_ENUM, 1 invert T_BOOL, 2 name T_STR), analog inputs (to 0xB7FF)
+  CFG_STICKNAME_BASE= 0xB800,   // + stick, T_STR stick name (up to 3 characters)
+  CFG_SWTYPE_BASE   = 0xB900,   // + switch, T_ENUM switch type
 };
 // Model Setup section rows (each opens a sub-page of existing model fields).
 enum SecRow : uint8_t { SEC_TRIMS = 0, SEC_THROTTLE = 1, SEC_OTHER = 2 };
@@ -180,7 +212,10 @@ enum LsSub    : uint8_t { LS_FUNC=0, LS_V1=1, LS_V2=2, LS_V3=3, LS_AND=4, LS_DEL
 enum SfSub    : uint8_t { SF_SWITCH=0, SF_FUNC=1, SF_PARAM=2, SF_REPEAT=3, SF_ENABLE=4 };
 enum GvSub    : uint8_t { GV_NAME=0, GV_MIN=1, GV_MAX=2, GV_POPUP=3, GV_PREC=4, GV_UNIT=5 };
 enum FmSub    : uint8_t { FM_NAME=0, FM_SWITCH=1, FM_FADEIN=2, FM_FADEOUT=3 };
-enum TeSub    : uint8_t { TE_LABEL=0, TE_UNIT=1, TE_PREC=2 };
+enum TeSub    : uint8_t { TE_LABEL=0, TE_UNIT=1, TE_PREC=2,
+  // sensor details (SPEC §6.4), described per sensor as the radio's sensor editor shows them; 16-20 reserved
+  TE_TYPE=3, TE_ID=4, TE_INSTANCE=5, TE_FORMULA=6, TE_PARAM1=7, TE_PARAM2=8, TE_PARAM3=9, TE_PARAM4=10,
+  TE_AUTOOFFSET=11, TE_ONLYPOS=12, TE_FILTER=13, TE_PERSISTENT=14, TE_LOGS=15 };
 // Output detail subfields (mirror EdgeTX output_edit.cpp).
 enum OutSub : uint8_t {
   OUT_REVERSE = 0, OUT_SUBTRIM = 1, OUT_MIN = 2, OUT_MAX = 3,
@@ -259,6 +294,9 @@ enum ConfigPage : uint16_t {
   PAGE_GVAR_BASE   = 0x0B00,  // + gvar:       GVar detail form
   PAGE_FM_BASE     = 0x0C00,  // + flight mode: FM detail form
   PAGE_TELEM_BASE  = 0x0D00,  // + sensor:     telemetry sensor detail form
+  PAGE_RADIO_PORTS   = 0x0014, // reserved: serial ports, internal module, Bluetooth name
+  PAGE_RADIO_ANALOGS = 0x0015, // sticks (name), analog inputs (type, invert, name), switches (type); CAP_RADIO_PAGES
+  PAGE_FAILSAFE      = 0x0F03, // reserved: custom failsafe values
 };
 
 // FieldDesc wire layout v2 (MSG_FIELD_DESC payload):
@@ -281,7 +319,12 @@ enum NackReason : uint8_t {
   NACK_UNKNOWN_FIELD = 1, NACK_BAD_TYPE = 2, NACK_BAD_LENGTH = 3,
   NACK_OUT_OF_RANGE = 4,  NACK_NOT_ATTACHED = 5,
   NACK_PUSH_STATE = 6,    // a model transfer is open (MSG_TRIM_OP: retry after the model save commits)
+  NACK_UNSAFE     = 10,   // refused while the model may be live (receiver linked, bind or range check) or throttle not idle
+  NACK_UNSUPPORTED = 13,  // this radio or module type can't do that (e.g. range check on CRSF)
   NACK_AUX_IN_USE = 16,   // CFG_GEN_AUX1_MODE: the port holds another mode; it is never overwritten
+  NACK_STALE      = 17,   // the request names something the radio no longer shows (an alert that has changed)
+  NACK_CONFIRM    = 18,   // the request needs the confirmed form (a throttle or switch check: hold-to-confirm)
+  // 7-9, 11, 12, 14, 15: reasons of product-extension messages outside this spec; a peer shows them as a refusal.
 };
 
 // ---- Roles & capability bits ------------------------------------------------
@@ -292,11 +335,15 @@ enum Caps : uint32_t {
   CAP_DISPLAY_SYNC = 1u << 1, // S2 raw display/touch mirror (future, no protocol break)
   CAP_LUA_FEED     = 1u << 2, // can produce/consume LUA_DATA
   CAP_AUDIO        = 1u << 3, // phone renders AUDIO_EVENT from its own sound files
+  CAP_HW_NAMES     = 1u << 16, // MSG_GET_HW answers with the radio's switches and sticks/pots/sliders (names, types)
   CAP_AUX_MODE     = 1u << 19, // radio has an AUX1 serial port and takes CFG_GEN_AUX1_MODE (§6.1)
   CAP_FAST_STICKS  = 1u << 20, // STREAM_SOURCES above 30 Hz adds sticks-only frames (§6.2)
   CAP_TRIMS        = 1u << 21, // CAPS CAP_N_TRIM = real trim count, live trims/GVar values survive a model save,
                                // MSG_TRIM_OP answered (§6.3)
   // bit 22: RETIRED, never reuse (a 2026-11-14 draft's wireless arm switch, never shipped; SPEC §3)
+  // bit 23: used by a product extension, not part of this core
+  CAP_SENSOR_OPS   = 1u << 24, // the sensor list takes add / delete / copy / delete-all list operations (SPEC §6.4)
+  CAP_RADIO_PAGES  = 1u << 25, // the radio describes PAGE_RADIO_ANALOGS (and PAGE_RADIO_PORTS); ask for them only then
 };
 
 // MSG_TRIM_OP ops (§6.3): the trim commands of the radio's own menus.
